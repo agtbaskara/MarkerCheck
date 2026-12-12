@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0 (2026-12-12)
+
+- Faster scanning: about twice the frame rate when locked to AprilTag
+  families (about 15 to 30 fps on a Galaxy A55). The background pass that
+  looks for other families no longer slows the camera down.
+
 ## 1.0.0 (2026-12-12)
 
 First release (Android, arm64, Android 7.0+).

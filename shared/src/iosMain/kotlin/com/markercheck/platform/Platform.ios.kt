@@ -48,3 +48,14 @@ private class DefaultsStore : KeyValueStore {
 }
 
 actual fun createKeyValueStore(): KeyValueStore = DefaultsStore()
+
+actual class BackgroundWorker actual constructor(name: String) {
+    actual fun <T> start(task: () -> T): Pending<T> {
+        val result = runCatching(task)
+        return object : Pending<T> {
+            override val isDone: Boolean = true
+
+            override fun await(): T = result.getOrThrow()
+        }
+    }
+}

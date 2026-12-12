@@ -69,6 +69,12 @@ actual class NativeMarkerDetector actual constructor() {
         return decodeResult(data, image.width, image.height, strict)
     }
 
+    /** Detects on a gray image in a direct buffer (a copied Y plane, see [GrayFrameCopy]). */
+    fun detect(gray: ByteBuffer, width: Int, height: Int, rowStride: Int): DetectionResult {
+        val data = NativeBridge.detectGray(handle, gray, width, height, rowStride, false)
+        return decodeResult(data, width, height, strict)
+    }
+
     /** Detects once (no streaks) in an ARGB_8888 bitmap, e.g. a photo. */
     fun detect(bitmap: Bitmap): DetectionResult {
         val data = NativeBridge.detectBitmap(handle, bitmap)
@@ -104,4 +110,28 @@ internal fun decodeResult(d: FloatArray, width: Int, height: Int, strict: Boolea
         markers += MarkerDetection(family, id, corners, alternatives, streak, confirmed, steady)
     }
     return DetectionResult(width, height, strict, markers)
+}
+
+/**
+ * A reusable copy of a camera frame's Y plane, for a detector that runs after
+ * the camera has taken the frame back (the probe). Holds one frame: copy again
+ * only once the previous copy is no longer read.
+ */
+class GrayFrameCopy {
+    private var buffer: ByteBuffer? = null
+
+    /** Copies [image]'s Y plane; the result runs a detector on the copy. */
+    fun copy(image: ImageProxy): (NativeMarkerDetector) -> DetectionResult {
+        val y = image.planes[0]
+        require(y.pixelStride == 1) { "Y plane pixelStride ${y.pixelStride}" }
+        val src = y.buffer.duplicate().apply { rewind() }
+        val dst = buffer?.takeIf { it.capacity() >= src.remaining() }
+            ?: ByteBuffer.allocateDirect(src.remaining()).also { buffer = it }
+        dst.clear()
+        dst.put(src)
+        val width = image.width
+        val height = image.height
+        val rowStride = y.rowStride
+        return { it.detect(dst, width, height, rowStride) }
+    }
 }

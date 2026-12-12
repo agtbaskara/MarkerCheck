@@ -37,7 +37,7 @@ NativeMarkerDetector (expect/actual) → JNI → cpp/MarkerDetector.{hpp,cpp}
    │ OpenCV ArucoDetector over the OpenCV families + cpp/AprilTag3.{hpp,cpp} over AprilTag 3
    ▼
 { frameWidth, frameHeight, markers: [{ family, id, corners[4], alternatives, streak, confirmed, steady }] }
-   → logged as "[marker] aruco4x4#7 ..." (adb logcat | grep marker); "[perf] … fps processed · detect" every 2 s
+   → logged as "[marker] aruco4x4#7 ..." (adb logcat | grep marker); "[perf] … fps processed · detect · frame · probe" every 2 s
 ```
 
 **Rule: detection logic lives only in `cpp/`.** Kotlin decides modes, locking and History; the JNI glue only converts frames and marshals results.
@@ -71,7 +71,7 @@ Get the OpenCV SDK on a fresh checkout:
 
 ## Marker support
 
-- OpenCV (`getPredefinedDictionary`): ArUco `DICT_4X4_*` … `DICT_7X7_*`, `DICT_ARUCO_ORIGINAL`, `DICT_ARUCO_MIP_36h12`; classic AprilTag `16h5`, `25h9`, `36h10`, `36h11`. Locked to AprilTags only: `CORNER_REFINE_APRILTAG`; mixed: subpixel.
+- OpenCV (`getPredefinedDictionary`): ArUco `DICT_4X4_*` … `DICT_7X7_*`, `DICT_ARUCO_ORIGINAL`, `DICT_ARUCO_MIP_36h12`; classic AprilTag `16h5`, `25h9`, `36h10`, `36h11`. Scan mode refines corners with subpixel, never `CORNER_REFINE_APRILTAG` (it runs its own quad search and took ~45 ms per frame on the phone).
 - **OpenCV's AprilTag dictionaries are the official tags rotated 180°.** Their corners are shifted by two in `MarkerDetector.cpp`, so corner 0 is the official top-left (the X/Y arrows depend on it); `tools/gen_markers.py` draws them the official way up.
 - **AprilTag 3** (`tagStandard41h12`, `tagStandard52h13`, `tagCircle21h7`, `tagCircle49h12`, `tagCustom48h12`) go through the AprilTag library (added 2026-12-12), on the same downscaled gray frame (wrapped as `image_u8_t`, no copy; the library only reads it with `quad_sigma` 0).
   - Their readings join OpenCV's before the inner-quad drop and same-quad merge, so ambiguity and confirmation work the same.
@@ -123,7 +123,9 @@ Details (`ScanMode.kt`, `ScanController.kt`, `cpp/MarkerDetector.cpp`):
 ## Performance
 
 - Detection runs on the CameraX analyzer thread on the Y plane, downscaled to 640 px (`MAX_SIDE`), detector objects and buffers reused.
-- Phone (Galaxy A55, 2026-12-12): ~8 fps processed with detect ~11 ms, so the limit is outside detection (camera delivery / analysis). Look there before swapping detectors. aruco2 (rmsalinas, Apache-2.0, faster ArUco) was suggested; it reads the same dictionaries as OpenCV, not AprilTag 3.
+- The probe runs fully async on its own thread (`BackgroundWorker`), on a copy of the Y plane (`GrayFrameCopy`), one pass at a time; its options are applied on that thread and a result from old options is dropped. The main detector never waits for it.
+- Phone (Galaxy A55, 2026-12-12, locked to AprilTag 25h9): ~15 fps with detect ~55 ms, then ~30 fps (camera limit) with detect ~11–13 ms after dropping `CORNER_REFINE_APRILTAG` and making the probe async. The probe (all families) takes 40–70 ms.
+- Tried and not kept (2026-12-12): ArUco Nano (reads only MIP 36h12 and AprilTag 36h11, one marker per ID); a single adaptive-threshold window (~3 ms gain, risks very small or large markers); classic AprilTag through the AprilTag library (~21 ms vs ~10 ms with OpenCV, less error correction, no 36h10).
 - Emulator: Identify with all 15 families ~14 ms per frame.
 
 ## Phases

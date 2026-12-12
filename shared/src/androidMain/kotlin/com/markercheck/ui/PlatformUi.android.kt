@@ -54,6 +54,7 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.markercheck.detection.GrayFrameCopy
 import com.markercheck.detection.ScanController
 import com.markercheck.platform.logWarn
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +125,8 @@ actual fun CameraPreview(
         camera.setImageAnalysisAnalyzer(
             executor,
             object : ImageAnalysis.Analyzer {
+                private val frameCopy = GrayFrameCopy()
+
                 // Sensor → PreviewView pixels, from CameraX (view-referenced analyzer).
                 @Volatile private var sensorToView: Matrix? = null
 
@@ -148,6 +151,7 @@ actual fun CameraPreview(
                         }
                         controller.onFrame(
                             detect = { it.detect(image) },
+                            copyFrame = { frameCopy.copy(image) },
                             toView = { corners ->
                                 bufferToView?.let { m -> corners.copyOf().also { m.mapPoints(it) } }
                             },

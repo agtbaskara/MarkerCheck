@@ -155,12 +155,11 @@ void MarkerDetector::configure(const DetectorConfig& config) {
     params.errorCorrectionRate = 0.0;
     params.cornerRefinementMethod = cv::aruco::CORNER_REFINE_NONE;
   } else {
-    // Scan mode (locked family): default error correction, refined corners.
-    // The AprilTag refinement suits AprilTags only; mixed locks use subpixel.
-    const bool allAprilTag =
-        std::all_of(opencvFamilies_.begin(), opencvFamilies_.end(), isAprilTag);
-    params.cornerRefinementMethod =
-        allAprilTag ? cv::aruco::CORNER_REFINE_APRILTAG : cv::aruco::CORNER_REFINE_SUBPIX;
+    // Scan mode (locked family): default error correction, subpixel corners.
+    // Not CORNER_REFINE_APRILTAG, even for AprilTag locks: it runs its own
+    // quad search over the frame and took ~45 of ~55 ms per frame on the
+    // phone (2026-12-12); subpixel needs ~10 ms in all.
+    params.cornerRefinementMethod = cv::aruco::CORNER_REFINE_SUBPIX;
   }
 
   // Only AprilTag 3 families: OpenCV is not run (see runDetector).

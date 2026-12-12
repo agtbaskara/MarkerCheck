@@ -1,7 +1,10 @@
 package com.markercheck.detection
 
+import com.markercheck.platform.BackgroundWorker
+import com.markercheck.platform.Pending
 import com.markercheck.platform.isDebugBuild
 import com.markercheck.platform.logInfo
+import com.markercheck.platform.logWarn
 import com.markercheck.platform.nowMillis
 import com.markercheck.storage.HistorySource
 import com.markercheck.storage.HistoryStore
@@ -64,8 +67,9 @@ class LiveFrame(val markers: List<LiveMarker>) {
 
 /**
  * Background Identify pass while locked: the probe detector, searching every
- * family with exact matching, runs on every PROBE_EVERY-th processed frame so a
- * marker family outside the lock can still be found.
+ * family with exact matching, starts on every PROBE_EVERY-th processed frame
+ * (or the next one after it finishes, when it is slower) so a marker family
+ * outside the lock can still be found.
  */
 const val PROBE_EVERY = 6
 
@@ -90,6 +94,9 @@ const val PROBE_WARNING_HOLD_MS = 1500L
  * probe has seen it this often, over at least CONFIRM_MS.
  */
 const val PROBE_WARNING_READ_PASSES = 2
+
+// One finished probe pass and the options it ran with.
+private class ProbeRun(val options: DetectorOptions, val result: DetectionResult, val ms: Long)
 
 // An ambiguous marker seen by the probe (key: ambiguityKey).
 private class ProbeWarning(var marker: MarkerDetection, val since: Long, var seenAt: Long, var passes: Int)
@@ -118,6 +125,12 @@ class ScanController(
 ) {
     private val detector = NativeMarkerDetector()
     private val probe = NativeMarkerDetector()
+    private val probeWorker = BackgroundWorker("marker-probe")
+
+    // The probe in flight, if any. Only one runs at a time, so the platform can
+    // reuse one frame copy. Its options are applied on the probe thread.
+    private var probeRun: Pending<ProbeRun>? = null
+    private var probeConfigured: DetectorOptions? = null // probe thread only
     private val imageDetector = NativeMarkerDetector()
 
     private val _mode = MutableStateFlow<ScanMode>(ScanMode.Identify)
@@ -140,7 +153,7 @@ class ScanController(
     // Camera thread only.
     private var applied: DetectorOptions? = null
     private var appliedProbe: DetectorOptions? = null
-    private var frameCount = 0
+    private var framesSinceProbe = 0
     private var probeLatest: DetectionResult? = null
     private var probeHadMarkers = false
     private var lastSummary = ""
@@ -150,6 +163,9 @@ class ScanController(
     private var perfSince = nowMillis()
     private var perfFrames = 0
     private var perfDetectMs = 0L
+    private var perfProbeMs = 0L
+    private var perfProbes = 0
+    private var perfFrameMs = 0L
 
     fun setMode(mode: ScanMode) {
         _mode.value = mode
@@ -174,11 +190,14 @@ class ScanController(
 
     /**
      * Processes one camera frame. [detect] runs a detector on the frame (the
-     * platform knows the image format); [toView] maps image corners to view
-     * pixels, or returns null while the preview is not laid out.
+     * platform knows the image format); [copyFrame] copies the frame for the
+     * probe, which reads it on its own thread after this returns; [toView] maps
+     * image corners to view pixels, or returns null while the preview is not
+     * laid out.
      */
     fun onFrame(
         detect: (NativeMarkerDetector) -> DetectionResult,
+        copyFrame: () -> ((NativeMarkerDetector) -> DetectionResult),
         toView: (FloatArray) -> FloatArray?,
     ) {
         val singleRead = settings.state.value.singleRead
@@ -188,14 +207,12 @@ class ScanController(
         applyOptions(mode, range)
         val options = applied ?: return
 
+        collectProbe()
+        startProbe(copyFrame)
+
         val t0 = nowMillis()
         val detected = detect(detector)
         val t1 = nowMillis()
-
-        if (appliedProbe != null) {
-            frameCount += 1
-            if (frameCount % PROBE_EVERY == 0) onProbeResult(detect(probe))
-        }
 
         nextLock(mode, detected, probeLatest)?.let { next ->
             if (_mode.compareAndSet(mode, next)) logInfo("[marker] mode: ${describe(next)}")
@@ -223,7 +240,7 @@ class ScanController(
                 logInfo("[marker] $summary (frame ${result.frameWidth}x${result.frameHeight})")
             }
         }
-        if (isDebugBuild) logPerf(t1 - t0)
+        if (isDebugBuild) logPerf(t1 - t0, nowMillis() - t0)
     }
 
     /** The camera stopped (tab switch, app in background): clear the overlay. */
@@ -267,12 +284,50 @@ class ScanController(
         }
         val probeOpts = probeOptions(mode, range)
         if (probeOpts != appliedProbe) {
-            if (probeOpts != null) probe.configure(probeOpts)
             appliedProbe = probeOpts
             probeLatest = null
             probeHadMarkers = false
             probeWarnings.clear()
         }
+    }
+
+    // Starts the probe on a copy of this frame, if it is due and not running.
+    private fun startProbe(copyFrame: () -> ((NativeMarkerDetector) -> DetectionResult)) {
+        val options = appliedProbe ?: return
+        framesSinceProbe += 1
+        if (probeRun != null || framesSinceProbe < PROBE_EVERY) return
+        framesSinceProbe = 0
+        val frame = try {
+            copyFrame()
+        } catch (e: Exception) {
+            logWarn("[marker] probe frame copy failed: ${e.message}")
+            return
+        }
+        probeRun = probeWorker.start {
+            if (options != probeConfigured) {
+                probe.configure(options)
+                probeConfigured = options
+            }
+            val p0 = nowMillis()
+            val result = frame(probe)
+            ProbeRun(options, result, nowMillis() - p0)
+        }
+    }
+
+    // Takes a finished probe result, unless the options changed meanwhile.
+    private fun collectProbe() {
+        val run = probeRun ?: return
+        if (!run.isDone) return
+        probeRun = null
+        val done = try {
+            run.await()
+        } catch (e: Exception) {
+            logWarn("[marker] probe failed: ${e.message}")
+            return
+        }
+        perfProbeMs += done.ms
+        perfProbes += 1
+        if (done.options == appliedProbe) onProbeResult(done.result)
     }
 
     // Keeps the newest probe result with markers in view (and one empty result
@@ -359,18 +414,24 @@ class ScanController(
 
     private fun candidates(m: MarkerDetection): List<MarkerReading> = listOf(m.reading) + m.alternatives
 
-    private fun logPerf(detectMs: Long) {
+    private fun logPerf(detectMs: Long, frameMs: Long) {
         perfFrames += 1
         perfDetectMs += detectMs
+        perfFrameMs += frameMs
         val now = nowMillis()
         if (now - perfSince >= PERF_LOG_MS) {
             val secs = (now - perfSince) / 1000.0
             val fps = (perfFrames / secs * 10).toLong() / 10.0
             val avg = (perfDetectMs * 10 / perfFrames) / 10.0
-            logInfo("[perf] $fps fps processed · detect $avg ms")
+            val frame = (perfFrameMs * 10 / perfFrames) / 10.0
+            val probe = if (perfProbes == 0) "" else " · probe ${(perfProbeMs * 10 / perfProbes) / 10.0} ms"
+            logInfo("[perf] $fps fps processed · detect $avg ms · frame $frame ms$probe")
             perfSince = now
             perfFrames = 0
             perfDetectMs = 0
+            perfFrameMs = 0
+            perfProbeMs = 0
+            perfProbes = 0
         }
     }
 

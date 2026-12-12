@@ -6,6 +6,8 @@ import android.util.Log
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 /** Android app context, set once by the activity before the UI is created. */
 object AndroidPlatform {
@@ -59,3 +61,20 @@ private class PrefsStore(context: Context) : KeyValueStore {
 }
 
 actual fun createKeyValueStore(): KeyValueStore = PrefsStore(AndroidPlatform.context)
+
+actual class BackgroundWorker actual constructor(name: String) {
+    private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, name).apply { isDaemon = true } }
+
+    actual fun <T> start(task: () -> T): Pending<T> {
+        val future = executor.submit<T> { task() }
+        return object : Pending<T> {
+            override val isDone: Boolean get() = future.isDone
+
+            override fun await(): T = try {
+                future.get()
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+    }
+}
