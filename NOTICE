@@ -1,0 +1,9 @@
+MarkerCheck
+Copyright 2026 agtbaskara
+
+This product includes software developed by third parties, under their own
+licenses: OpenCV (Apache License 2.0), the AprilTag library (BSD 2-Clause,
+Copyright 2013-2016 The Regents of The University of Michigan; see
+third_party/apriltag/LICENSE.md), Material Symbols icon shapes (Apache
+License 2.0), Kotlin, Compose Multiplatform and AndroidX libraries (Apache
+License 2.0).

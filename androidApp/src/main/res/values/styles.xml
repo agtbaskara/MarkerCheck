@@ -1,0 +1,6 @@
+<resources>
+    <!-- Compose draws everything; the window is black so the camera starts on black. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

@@ -1,0 +1,37 @@
+# Gradle / Android Studio
+.gradle/
+.kotlin/
+build/
+.idea/
+*.iml
+local.properties
+.cxx/
+captures/
+*.hprof
+
+# Keys and secrets (release signing lives in ~/.gradle/gradle.properties)
+*.jks
+*.keystore
+
+# OpenCV SDKs (not in git; see README)
+third_party/opencv/
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# Test images
+tools/markers/
+
+.DS_Store
+
+# Local only
+dist/
+.vscode/
+
+# Old local build folders, not part of the project; safe to delete
+/android/
+/modules/
+/node_modules/
+__pycache__/
